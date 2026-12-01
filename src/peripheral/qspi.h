@@ -63,6 +63,7 @@ typedef struct {
  */
 void qspi_init();
 
+void send_wren_cmd(enum ti_errc_t *errc);
 /**
  * @brief sends a command to flash memory (read or write). Use qspi_poll_status_blk();
  * After calling this function if you expect to call it again shortly after. Memory is NOT

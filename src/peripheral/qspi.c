@@ -69,29 +69,20 @@ void qspi_init() {
     WRITE_FIELD(GPIOx_OSPEEDR[3], GPIOx_OSPEEDR_OSPEEDx[13], 0b11);  // Set to very high speed
 
     // Device Configuration
-    WRITE_FIELD(QUADSPI_CR, QUADSPI_CR_PRESCALER, 2U); // TODO: Find what factor the kernel clock speed needs to be divided by
+    WRITE_FIELD(QUADSPI_CR, QUADSPI_CR_PRESCALER, 15U); // TODO: Find what factor the kernel clock speed needs to be divided by
     SET_FIELD(QUADSPI_CR, QUADSPI_CR_SSHIFT);          // This seems to add some extra stability at high speeds (waits extra half-cycle to sample data)
     WRITE_FIELD(QUADSPI_CR, QUADSPI_CR_FTHRES, 3U);    // Raises the FIFO threshold flag when FIFO contains four bytes (N + 1)
     CLR_FIELD(QUADSPI_CR, QUADSPI_CR_DFM);             // Duel-flash mode disabled
     CLR_FIELD(QUADSPI_CR, QUADSPI_CR_FSEL);            // FLASH 1 selected
 
-    WRITE_FIELD(QUADSPI_DCR, QUADSPI_DCR_FSIZE, 25U);  // Based on the number of bytes the external chip offers (64MB)
+    WRITE_FIELD(QUADSPI_DCR, QUADSPI_DCR_FSIZE, 22U);  // Based on the number of bytes the external chip offers (8 MB)
     WRITE_FIELD(QUADSPI_DCR, QUADSPI_DCR_CSHT, 3U);     // Defines the minimum number of cycles chip select must remain high
     CLR_FIELD(QUADSPI_DCR, QUADSPI_DCR_CKMODE);         // CLK must stay low when NCS is high
 
     SET_FIELD(QUADSPI_CR, QUADSPI_CR_EN);               // Enable quadspi
 }
 
-static void send_wren_cmd(enum ti_errc_t *errc) {
-    qspi_cmd_t cmd;
-    cmd.instruction = 0x06; // Write enable instruction
-    cmd.instruction_mode = QSPI_MODE_SINGLE;
-    cmd.address_mode = QSPI_MODE_NONE;
-    cmd.address_size = 0;
-    cmd.dummy_cycles = 0;
-    cmd.data_mode = QSPI_MODE_NONE;
-    cmd.data_size = 0;
-
+void send_wren_cmd(enum ti_errc_t *errc) {
     // Directly write the command without going through qspi_send_cmd to avoid recursion
     if (READ_FIELD(QUADSPI_SR, QUADSPI_SR_BUSY)) {
         *errc = TI_ERRC_BUSY;
@@ -125,6 +116,12 @@ void qspi_send_cmd(qspi_cmd_t *cmd, uint8_t *data, bool is_read, enum ti_errc_t 
 
     *errc = TI_ERRC_NONE;
 
+    volatile uint8_t *data_reg = (volatile uint8_t *)QUADSPI_DR;
+
+    WRITE_WO_FIELD(QUADSPI_FCR, QUADSPI_FCR_CTCF, 1U);
+    WRITE_WO_FIELD(QUADSPI_FCR, QUADSPI_FCR_CTEF, 1U);
+    WRITE_WO_FIELD(QUADSPI_FCR, QUADSPI_FCR_CSMF, 1U);
+
     if (cmd->data_size > 0) {
         WRITE_FIELD(QUADSPI_DLR, QUADSPI_DLR_DL, cmd->data_size - 1);
     }
@@ -141,7 +138,6 @@ void qspi_send_cmd(qspi_cmd_t *cmd, uint8_t *data, bool is_read, enum ti_errc_t 
                        (cmd->address_mode << 10)    |  // to perform just one write operation.
                        (cmd->instruction_mode << 8) |  
                        (cmd->instruction);
-
     // Write to CCR
     WRITE_FIELD(QUADSPI_CCR, QUADSPI_CCR_REG, ccr_val);
 
@@ -151,20 +147,35 @@ void qspi_send_cmd(qspi_cmd_t *cmd, uint8_t *data, bool is_read, enum ti_errc_t 
     }
 
     // Run main data loop
-    for (uint32_t i = 0; i < cmd->data_size; i++) {
+    for (uint32_t i = 0; i < cmd->data_size; i+=1) {
         if (is_read) {
-            while (READ_FIELD(QUADSPI_SR, QUADSPI_SR_FLEVEL) == 0);
-            
-            data[i] = (uint8_t)READ_FIELD(QUADSPI_DR, QUADSPI_DR_REG); 
+            while (READ_FIELD(QUADSPI_SR, QUADSPI_SR_FLEVEL) == 0){
+                if (READ_FIELD(QUADSPI_SR, QUADSPI_SR_TEF)) {
+                    *errc = TI_ERRC_BUSY;
+                    return;
+                }
+                if (READ_FIELD(QUADSPI_SR, QUADSPI_SR_TCF)) {
+                    break;
+                }
+            }
+            // data[i] = (uint8_t)READ_FIELD(QUADSPI_DR, QUADSPI_DR_REG); 
+            data[i] = *data_reg;
+            // uint32_t tmp = READ_FIELD(QUADSPI_DR, QUADSPI_DR_REG);
+            // break;
+            // asm("BKPT #0");
+
         } else { // (is_write)
-            while (READ_FIELD(QUADSPI_SR, QUADSPI_SR_FLEVEL) >= 32);  
-            
-            WRITE_FIELD(QUADSPI_DR, QUADSPI_DR_REG, data[i]);          
+            while (READ_FIELD(QUADSPI_SR, QUADSPI_SR_FLEVEL) >= 32);
+            // WRITE_FIELD(QUADSPI_DR, QUADSPI_DR_REG, data[i]); 
+            *data_reg = data[i];
         }
     }
 
     // Wait for the busy flag and transfer complete flag
     while (!READ_FIELD(QUADSPI_SR, QUADSPI_SR_TCF));  
+    while (is_read && READ_FIELD(QUADSPI_SR, QUADSPI_SR_FLEVEL) > 0) {
+        (void)*data_reg;
+    }
     while (READ_FIELD(QUADSPI_SR, QUADSPI_SR_BUSY));  
     
     WRITE_WO_FIELD(QUADSPI_FCR, QUADSPI_FCR_CTCF, 1U); 
@@ -172,24 +183,26 @@ void qspi_send_cmd(qspi_cmd_t *cmd, uint8_t *data, bool is_read, enum ti_errc_t 
 }
 
 void qspi_poll_status_blk() {
-    // Stop automatic polling mode after a match
-    SET_FIELD(QUADSPI_CR, QUADSPI_CR_APMS);
+    WRITE_WO_FIELD(QUADSPI_FCR, QUADSPI_FCR_CSMF, 1U);
 
     // Look for internal busy bit to be zero
     WRITE_FIELD(QUADSPI_PSMAR, QUADSPI_PSMAR_REG, 0x00); 
     WRITE_FIELD(QUADSPI_PSMKR, QUADSPI_PSMKR_REG, 0x01); 
     WRITE_FIELD(QUADSPI_PIR, QUADSPI_PIR_INTERVAL, 32U); 
+    CLR_FIELD(QUADSPI_CR, QUADSPI_CR_PMM);
+
+    WRITE_FIELD(QUADSPI_DLR, QUADSPI_DLR_DL, 0U);
+    SET_FIELD(QUADSPI_CR, QUADSPI_CR_APMS);
 
     uint32_t ccr_val = (0b10 << 26)             | // Set FMODE to 0b10 for automatic polling mode
-                       (QSPI_MODE_QUAD << 24)   | // Data uses all four qspi lines                
+                       (QSPI_MODE_SINGLE<< 24)   | // Data uses one qspi line
                        (0U << 18)               | // No dummy bytes
                        (QSPI_MODE_NONE << 10)   | // No address phase
                        (QSPI_MODE_SINGLE << 8)  | // Instruction over single qspi line
                        0x05;                    // Read status register instruction                   
 
     // Write to CCR
-    WRITE_FIELD(QUADSPI_CCR, QUADSPI_CCR_REG, ccr_val); 
-
+    WRITE_FIELD(QUADSPI_CCR, QUADSPI_CCR_REG, ccr_val);
     // Wait for the hardware match-flag (keeps polling until flag is raised)
     while (!READ_FIELD(QUADSPI_SR, QUADSPI_SR_SMF));
 
@@ -210,7 +223,7 @@ void qspi_enter_memory_mapped(qspi_cmd_t *cmd) {
         (0b11 << 26)               | // FMODE: 0b11 = Memory Mapped
         (QSPI_MODE_SINGLE << 24)   | // DMODE: Data on 1 line
         (8 << 18)                  | // DCYC: 8 dummy cycles (required for 0x0B)
-        (QSPI_MODE_SINGLE << 12)   | // ADSIZE: 24-bit address (0b10)
+        (0b10 << 12)               | // ADSIZE: 24-bit address (0b10)
         (QSPI_MODE_SINGLE << 10)   | // ADMODE: Address on 1 line
         (QSPI_MODE_SINGLE << 8)    | // IMODE: Instruction on 1 line
         0x0B;                      // Instruction: Fast Read
