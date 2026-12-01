@@ -151,6 +151,7 @@ static void ubx_calc_checksum(uint8_t class_id, uint8_t msg_id, uint16_t len, co
  * @brief Transmits a UBX frame over SPI
  */
 void ubx_send_msg(gnss_t *dev, uint8_t class_id, uint8_t msg_id, const void *payload, uint16_t len, enum ti_errc_t *errc) {
+    asm("BKPT #0");
     uint8_t header[6] = {
         UBX_SYNC1, UBX_SYNC2, class_id, msg_id, 
         (uint8_t)(len & 0xFF), (uint8_t)((len >> 8) & 0xFF)
@@ -162,46 +163,83 @@ void ubx_send_msg(gnss_t *dev, uint8_t class_id, uint8_t msg_id, const void *pay
     uint8_t checksum[2] = {ck_a, ck_b};
     if (errc) *errc = TI_ERRC_NONE;
 
-    uint8_t rx[6];
+    uint8_t rx[300];
+    uint8_t sending[300];
+    for(int i = 0; i < 6; i++) {
+        sending[i] = header[i];
+    }
+    for(int i = 0; i < len; i++) {
+        sending[i+6] = ((const uint8_t *)payload)[i];
+    }
+    for (int i = 0; i < 2; i++) {
+        sending[i+6+len] = checksum[i]; 
+    }
 
-    // Header
-    //spi_tx
     spi_transfer_sync(
         dev->spi_config.spi_inst,
         dev->spi_config.ss_pin,
-        header,
+        sending,
         rx,
-        6,
+        8+len,
         errc
     );
     if (errc && *errc != TI_ERRC_NONE) { TI_SET_ERRC(errc, *errc, "Propagated"); return; }
-    // Payload
+    // Header
     //spi_tx
-    if (len > 0) {
-        uint8_t rx_payload[255];
+    // spi_transfer_sync(
+    //     dev->spi_config.spi_inst,
+    //     dev->spi_config.ss_pin,
+    //     header,
+    //     rx,
+    //     6,
+    //     errc
+    // );
+    // if (errc && *errc != TI_ERRC_NONE) { TI_SET_ERRC(errc, *errc, "Propagated"); return; }
+    // // Payload
+    // //spi_tx
+    // if (len > 0) {
+    //     uint8_t rx_payload[255];
 
-        spi_transfer_sync(
-            dev->spi_config.spi_inst,
-            dev->spi_config.ss_pin,
-            (void *)payload,
-            rx_payload,
-            (uint8_t)len,
-            errc
-        );
-        if (errc && *errc != TI_ERRC_NONE) { TI_SET_ERRC(errc, *errc, "Propagated"); return; }
-    }
-    // checksum
-    uint8_t rx_checksum[2];
+    //     spi_transfer_sync(
+    //         dev->spi_config.spi_inst,
+    //         dev->spi_config.ss_pin,
+    //         (void *)payload,
+    //         rx_payload,
+    //         (uint8_t)len,
+    //         errc
+    //     );
+    //     if (errc && *errc != TI_ERRC_NONE) { TI_SET_ERRC(errc, *errc, "Propagated"); return; }
+    // }
+    // // checksum
+    // uint8_t rx_checksum[2];
 
-    spi_transfer_sync(
-        dev->spi_config.spi_inst,
-        dev->spi_config.ss_pin,
-        checksum,
-        rx_checksum,
-        2,
-        errc
-    );
+    // spi_transfer_sync(
+    //     dev->spi_config.spi_inst,
+    //     dev->spi_config.ss_pin,
+    //     checksum,
+    //     rx_checksum,
+    //     2,
+    //     errc
+    // );
+    asm("BKPT #0");
 }
+/*
+ * WHAT the GPS sent back while ubx_configure was waiting.
+ *
+ *   gnss_rx_seen_n == 0       -> only 0xFF came back. The GPS sent nothing:
+ *                                   check CS pin (126), D_SEL low, power, reset.
+ *   gnss_rx_seen = 00 00 00 ... -> MISO stuck low: wiring/pin setup, or another
+ *                                   SPI3 device's CS is low.
+ *   gnss_rx_seen = 24 47 ...  -> "$G..." NMEA text: the GPS is alive and talking,
+ *                                   so it ignored your message -> check the bytes
+ *                                   ubx_send_msg sent (payload / checksum).
+ *   contains B5 62 05 00/01 ...  -> an ACK/NAK came, but for a different class/ID.
+ *   random bytes                 -> two devices driving MISO, or wrong SPI mode.
+ *
+ * Only the first 32 non-0xFF bytes are saved.
+ */
+volatile uint8_t gnss_rx_seen[32];   // first 32 non-0xFF bytes r eceived while waiting
+volatile uint8_t gnss_rx_seen_n;     // how many were saved (0 = only 0xFF came back)
 
 /**
  * @brief Sends a configuration message and blocks until ACK/NAK is received
@@ -214,11 +252,11 @@ void ubx_configure(gnss_t *dev, uint8_t class_id, uint8_t msg_id, const void *pa
     uint8_t rx;
     uint8_t state = 0;
     uint8_t ack_id = 0;
-    uint32_t attempts = 15000; // Safeguard against infinite loops
+    uint32_t attempts = 200000; // Safeguard against infinite loops
+    gnss_rx_seen_n = 0;         // ADDED
     
     while (attempts--) {
         uint8_t dummy = 0xFF;
-
         spi_transfer_sync(
             dev->spi_config.spi_inst,
             dev->spi_config.ss_pin,
@@ -229,6 +267,7 @@ void ubx_configure(gnss_t *dev, uint8_t class_id, uint8_t msg_id, const void *pa
         );
         if (errc && *errc != TI_ERRC_NONE) { TI_SET_ERRC(errc, *errc, "Propagated"); return; }
         if (rx == 0xFF) continue; // Idle byte from u-blox M8 
+        if (gnss_rx_seen_n < sizeof gnss_rx_seen) gnss_rx_seen[gnss_rx_seen_n++] = rx;  // ADDED
         
         switch(state) {
             case 0: if (rx == UBX_SYNC1) state = 1; break;
@@ -258,9 +297,9 @@ void ubx_configure(gnss_t *dev, uint8_t class_id, uint8_t msg_id, const void *pa
                 break;
         }
     }
+    asm("BKPT #0");
     TI_SET_ERRC(errc, TI_ERRC_TIMEOUT, "Timed out waiting for UBX ACK/NAK response");
 }
-
 
 /**************************************************************************************************
  * @section Public API Implementation

@@ -26,14 +26,18 @@
 #define UBX_CFG_PMS   0x86
 #define UBX_ACK_NAK   0x00
 #define UBX_ACK_ACK   0x01
+
+#pragma pack(push, 1) // CHANGED: no padding inside UBX payload structs
+
 typedef struct {
     uint16_t measRate;
     uint16_t navRate;
     uint16_t timeRef;
 } ubx_cfg_rate_t;
 
+// CHANGED: corrected to the u-blox M8 CFG-NAV5 layout (36 bytes)
 typedef struct {
-    uint16_t mask;
+    uint16_t mask;              // which fields to apply (bit 0 = dynModel)
     uint8_t  dynModel;
     uint8_t  fixMode;
     int32_t  fixedAlt;
@@ -42,11 +46,16 @@ typedef struct {
     uint8_t  drLimit;
     uint16_t pDop;
     uint16_t tDop;
-    uint16_t vDop;
-    uint16_t cDop;
-    uint8_t  reserved1[4];
-    uint8_t  dynCbg;
-    uint8_t  reserved2[11];
+    uint16_t pAcc;
+    uint16_t tAcc;
+    uint8_t  staticHoldThresh;
+    uint8_t  dgnssTimeout;
+    uint8_t  cnoThreshNumSVs;
+    uint8_t  cnoThresh;
+    uint8_t  reserved1[2];
+    uint16_t staticHoldMaxDist;
+    uint8_t  utcStandard;
+    uint8_t  reserved2[5];
 } ubx_cfg_nav5_t;
 
 typedef struct {
@@ -107,6 +116,15 @@ typedef struct {
     int16_t  magDec;
     uint16_t magAcc;
 } ubx_nav_pvt_t;
+
+#pragma pack(pop) // CHANGED
+
+// CHANGED: build fails if any struct isn't the exact size u-blox expects
+_Static_assert(sizeof(ubx_cfg_rate_t) == 6,  "CFG-RATE must be 6 bytes");
+_Static_assert(sizeof(ubx_cfg_nav5_t) == 36, "CFG-NAV5 must be 36 bytes");
+_Static_assert(sizeof(ubx_cfg_pms_t)  == 8,  "CFG-PMS must be 8 bytes");
+_Static_assert(sizeof(ubx_cfg_gnss_t) == 52, "CFG-GNSS must be 52 bytes");
+_Static_assert(sizeof(ubx_nav_pvt_t)  == 92, "NAV-PVT must be 92 bytes");
 
 /**************************************************************************************************
  * @section Type definitions

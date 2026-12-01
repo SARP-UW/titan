@@ -13,27 +13,37 @@
 #include <stdint.h>
 
 // NOLINTNEXTLINE(readability-identifier-naming)
+// NOLINTNEXTLINE(readability-identifier-naming)
 void _start() { // NOLINT(misc-use-internal-linkage)
     asm("BKPT #0");
     enum ti_errc_t err = TI_ERRC_NONE;
 
     // GPS chip select
-    uint8_t gps_cs_pin = 20;
+    uint8_t gps_cs_pin = 20;  // PF6 (wrong: QSPI flash IO3)
+    //uint8_t gps_cs_pin = 126;   // PG13 = GNSS_SPI_CS in pinout.h
+    //CHECCCKKK THISSSSS
 
-    // Initialize SPI2 in Mode 0
-    uint8_t ss_list[1] = {gps_cs_pin};
-
-  //  printf("Initializing SPI3...\n");
+    // Initialize SPI3 in mode 0. GNSS CS first, then every other SPI3
+    // device's CS so they're all held high (deselected).
+    uint8_t ss_list[] = {126, 76, 77, 114, 115, 116, 117, 120, 121, 122, 123, 124, 125};
 
     asm("BKPT #0");
-    spi_init(3, 0, ss_list, 1, &err);
+    spi_init(3, 0, ss_list, sizeof ss_list, &err);
     asm("BKPT #0");
+
+    if (err != TI_ERRC_NONE) {
+        asm("BKPT #0");
+    }
 
     if (err != TI_ERRC_NONE) {
    //     printf("FAIL: spi_init\n");
      //   printf("Error code: %d\n", (int)err);
          asm("BKPT #0");
     }
+
+
+
+
 
   //  printf("PASS: SPI2 initialized\n");
 
@@ -44,8 +54,6 @@ void _start() { // NOLINT(misc-use-internal-linkage)
     gps.spi_config.spi_inst = 3;
     // WHICH CHIP SELECT
     gps.spi_config.ss_pin = gps_cs_pin;
-
-
 
     // Create UBX CFG-RATE payload.
     ubx_cfg_rate_t rate_cfg = {0};
@@ -59,6 +67,7 @@ void _start() { // NOLINT(misc-use-internal-linkage)
 
     err = TI_ERRC_NONE;
 
+    // sendinga: B5 62 06 08 06 00 E8 03 01 00 00 00 00 37
     asm("BKPT #0");
     ubx_send_msg(
         &gps,
@@ -76,13 +85,30 @@ void _start() { // NOLINT(misc-use-internal-linkage)
            asm("BKPT #0");
     }
 
+
+
  //   printf("PASS: SPI transmission completed\n");
 
     // TEST 2: Send configuration and wait for ACK. WITH acklowledgment. 
  //   printf("TEST 2: Send configuration and wait for ACK. Testing ubx_configure...\n");
 
-    err = TI_ERRC_NONE;
+ // Byte(s)   What it is        When it changes
+//1–2       B5 62 (sync)      Never. Every UBX message starts with these.
+//3         Class             Different kind of message (CFG = 06, NAV = 01, ACK = 05).
+//4         Message ID        Different message within that class (RATE = 08, NAV5 = 24).
+//5–6       Payload length    Depends on message type: RATE = 6, NAV5 = 36, poll = 0.
+//7 … N     Payload           Whenever you change a value in the struct (only if length > 0).
+//last 2    Checksum          Whenever anything in bytes 3 … N changes.
 
+//Byte:            1  2 | 3  4 | 5  6 | 7  8  9  10 11 12 ... | checksum
+//CFG-RATE 1 Hz:  B5 62 | 06 08 | 06 00 | E8 03 01 00 00 00     | 00 37
+//CFG-RATE 5 Hz:  B5 62 | 06 08 | 06 00 | C8 00 01 00 00 00     | DD 68
+//NAV-PVT poll:   B5 62 | 01 07 | 00 00 | (no payload)          | 08 19
+//ACK (reply):    B5 62 | 05 01 | 02 00 | 06 08                 | 16 3F
+//CFG-NAV5:       B5 62 | 06 24 | 24 00 | 01 00 08 00 ... (36)   | ?? ??
+    err = TI_ERRC_NONE;
+    // recieving good B5 62 05 01 02 00 06 08 16 3F     ← ACK for CFG-RATE
+    // something wrong with values sent B5 62 05 00 02 00 06 08 15 3A
     asm("BKPT #0");
     ubx_configure(
         &gps,
@@ -92,15 +118,55 @@ void _start() { // NOLINT(misc-use-internal-linkage)
         sizeof(rate_cfg),
         &err
     );
-    asm("BKPT #0");
+   // asm("BKPT #0");
 
     if (err != TI_ERRC_NONE) {
         // printf("FAIL: ubx_configure\n");
         // printf("Error code: %d\n", (int)err);
            asm("BKPT #0");
     }
-
+    
     // printf("PASS: GPS acknowledged CFG-RATE\n");
+
+      // TEST 3: Send a DIFFERENT type of configuration (CFG-MSG) and wait for ACK.
+  //   printf("TEST 3: Send CFG-MSG and wait for ACK. Testing ubx_configure...\n");
+
+      // CFG-MSG payload (3 bytes): which message, and how often to send it on this port
+      uint8_t msg_cfg[3] = {
+          0x01,   // msgClass = NAV
+          0x07,   // msgID    = PVT
+          0x00    // rate     = 0 (don't send it by itself; we poll it). Already the default.
+      };
+
+  //Byte:            1  2 | 3  4 | 5  6 | 7  8  9   | checksum
+  //sending CFG-MSG: B5 62 | 06 01 | 03 00 | 01 07 00  | 12 50
+  //ACK (good):      B5 62 | 05 01 | 02 00 | 06 01     | 0F 38
+  //NAK (rejected):  B5 62 | 05 00 | 02 00 | 06 01     | 0E 33
+
+    err = TI_ERRC_NONE;
+    // sending        B5 62 06 01 03 00 01 07 00 12 50
+    // recieving good B5 62 05 01 02 00 06 01 0F 38     ← ACK for CFG-MSG   -> err = TI_ERRC_NONE (0)
+    // something wrong with values sent B5 62 05 00 02 00 06 01 0E 33  ← NAK -> err = TI_ERRC_DEVICE (8)
+    // nothing came back                                                     -> err = TI_ERRC_TIMEOUT (4)
+    asm("BKPT #0");
+    ubx_configure(
+        &gps,
+        UBX_CLASS_CFG,
+        0x01,              // CFG-MSG message ID
+        msg_cfg,
+        sizeof(msg_cfg),
+        &err
+    );
+   // asm("BKPT #0");
+
+    if (err != TI_ERRC_NONE) {
+        // printf("FAIL: ubx_configure CFG-MSG\n");
+        // printf("Error code: %d\n", (int)err);
+           asm("BKPT #0");
+    }
+
+
+
 
     // // TEST 3 INITIALIZE ALL FOUR CONFIGURATIONS
     // printf("TEST 3: Testing gnss_init...\n");
