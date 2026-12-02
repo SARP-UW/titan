@@ -15,6 +15,7 @@
 #include "peripheral/spi.h"
 #include "peripheral/errc.h"
 #include "peripheral/systick.h"
+#include "sensor_fusion/sf_titan_glue.h"
 
 //     -- ( ) FIRING: Deliver propelants to manifold
 //     ~~~ ( ) Open main propelant valves
@@ -147,6 +148,11 @@ int fire_state_run(){
                 TI_SET_ERRC(&errc, TI_ERRC_DEVICE, "ADC sensor error");
             }
         }
+
+        (void)sf_titan_step(&imu_result1, !sensor_status.imu1_error,      
+            &imu_result2, !sensor_status.imu2_error,
+            &barometer_result1, !sensor_status.baro1_error,
+            &barometer_result2, !sensor_status.baro2_error);
 
         // ALL SENSORS DONE - NOW SEND ALL PACKETS AT ONCE
         // Build and send GNSS packet

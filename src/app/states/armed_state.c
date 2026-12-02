@@ -7,6 +7,7 @@
 #include "peripheral/gpio.h"
 #include "peripheral/errc.h"
 #include "peripheral/systick.h"
+#include "sensor_fusion/sf_titan_glue.h"
 
 //     -- ( ) ARMED: Final Countdown Sequence and umbilical disconnect
 //     ~~~ ( ) switch power from umbilical to battery
@@ -40,6 +41,9 @@ bool armed_state_init(){
     if (errc && errc != TI_ERRC_NONE) {
         TI_SET_ERRC(&errc, errc, "Failed to log armed state");
     }
+
+    (void)sf_titan_boot(); // turns on sf clock
+    (void)sf_titan_arm(); // sf calibration phase
 
     return 1;
 }
