@@ -16,7 +16,7 @@
  *
  * @file devices/imu.h
  * @authors Jude Merritt
- * @brief ICM-42688-P IMU driver implementation
+ * @brief ICM-42686 IMU driver implementation
  */
 
 
