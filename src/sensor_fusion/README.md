@@ -88,6 +88,8 @@ one simulated 30k ft flight through the integer code. the dashed line is the tru
 
 200 randomized 30k ft flights, run through this exact code. every flight gets randomized: thrust, burn time, drag, wind, rail angle, chute sizes, sensor noise and lag, how bad the transonic baro error is, and a pad thermometer that's off by about 1 K. the filter only uses the vehicle sheet, which in this case is also roughly generated until we get the proper simulator running with our rocket's specs.
 
+note that this was run with an IMU rate of 400 Hz, though the actual may be 10 hz. This means that all the event detections will be noticeably slower (unless we speed up our IMU rate)
+
 all 200 flights got all 4 events, apogee was **never called early** (that'd fire a chute going up), and it's always called within a second after the real one, see:
 
 ![summary](graphs/summary.png)
