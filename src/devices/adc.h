@@ -30,8 +30,8 @@
  */
 struct adc_spi_dev
 {
-    uint8_t inst;
-    uint8_t ss_pin;
+    uint8_t inst; // spi identifier
+    uint8_t ss_pin; // cs pin
 };
 
 /**
@@ -104,9 +104,11 @@ enum adc_ref_voltage_source
  */
 struct adc_channel
 {
+    struct adc_spi_dev adc_dev;
     enum adc_pin pos_pin;
     enum adc_pin neg_pin;
     enum adc_gain gain;
+    enum idac_mag idac;
     enum adc_ref_voltage_source source;
     int64_t ref_uv; // reference voltage in microvolts 
     char *name;
@@ -132,17 +134,7 @@ void adc_init(struct adc_spi_dev *device, enum ti_errc_t *errc);
  * @param errc TI_ERRC_NONE if no errors occur, otherwise an error code
  * @return the raw voltage of the specified channel
  */
-int32_t adc_read_voltage(const struct adc_channel *channel, enum ti_errc_t *errc);
-
-/**
- * @brief Reads two separate adc pins and returns the mathematical difference (pin1 - pin2)
- *
- * @param channel1 the first ADC channel
- * @param channel2 the second ADC channel
- * @param errc TI_ERRC_NONE if no errors occur, otherwise an error code
- * @return the difference in voltage between channel1 and channel2
- */
-int32_t adc_read_voltage_diff(struct adc_channel channel1, struct adc_channel channel2, enum ti_errc_t *errc);
+int32_t adc_read_voltage(struct adc_channel *channel, enum ti_errc_t *errc);
 
 /**
  * @brief Sets the IDAC magnitude and routes it to specific pins. Only two pins can be set at a time. Magnitude will apply to both pins at the same time.

@@ -161,7 +161,7 @@ static bool is_single_command(uint8_t cmd)
 }
 
 // ref: 9.5.3, Table 24 for commands, exclude read/writes
-static void adc_single_command(uint8_t cmd, enum ti_errc_t *errc)
+static void adc_single_command(struct adc_spi_dev dev, uint8_t cmd, enum ti_errc_t *errc)
 {
     if (!is_single_command(cmd))
     {
@@ -181,19 +181,18 @@ static void adc_single_command(uint8_t cmd, enum ti_errc_t *errc)
 }
 
 // ref: 9.5.3.4
-void adc_init(struct adc_spi_dev *device, enum ti_errc_t *errc)
+void adc_init(struct adc_spi_dev *dev, enum ti_errc_t *errc)
 {
-    if (device->inst < 1 || device->inst > 6)
+    if (dev->inst < 1 || dev->inst > 6)
     {
         *errc = TI_ERRC_INVALID_ARG;
         return;
     }
 
     *errc = TI_ERRC_NONE;
-    dev = *device;
 
     // Reset ADC
-    adc_single_command(RESET, errc);
+    adc_single_command(*dev, RESET, errc);
     if (*errc != TI_ERRC_NONE)
     {
         return;
@@ -203,7 +202,7 @@ void adc_init(struct adc_spi_dev *device, enum ti_errc_t *errc)
     // Delay of 4096 t_clk cycles recommended by datasheet after RESET (1 ms equivalent)
     systick_delay(2);
 
-    adc_single_command(START, errc);
+    adc_single_command(*dev, START, errc);
     if (*errc != TI_ERRC_NONE)
     {
         return;
@@ -239,7 +238,7 @@ static uint8_t ref_helper(enum adc_ref_voltage_source source, enum ti_errc_t *er
 }
 
 // ref: 7.3; view (1) for more specification
-int32_t adc_read_voltage(const struct adc_channel *channel, enum ti_errc_t *errc)
+int32_t adc_read_voltage(struct adc_channel *channel, enum ti_errc_t *errc)
 {
     if (dev.inst < 1 || dev.inst > 6 || !channel)
     {
@@ -256,8 +255,16 @@ int32_t adc_read_voltage(const struct adc_channel *channel, enum ti_errc_t *errc
     }
 
     // set gain
+    // if channel gain is null, then default to GAIN_1
     uint8_t pga_val = 0x08 | (channel->gain & 0x07);
     adc_wreg(PGA_REG, pga_val, errc);
+    if (*errc != TI_ERRC_NONE)
+    {
+        return -1;
+    }
+
+    // set idac magnitude and routing
+    adc_set_idac(channel->idac, channel->pos_pin, channel->neg_pin, errc);
     if (*errc != TI_ERRC_NONE)
     {
         return -1;
@@ -285,14 +292,6 @@ int32_t adc_read_voltage(const struct adc_channel *channel, enum ti_errc_t *errc
 
     // Return voltage in microvolts
     return (int32_t)final_voltage;
-}
-
-int32_t adc_read_voltage_diff(struct adc_channel channel1, struct adc_channel channel2, enum ti_errc_t *errc)
-{
-    int32_t voltage1 = adc_read_voltage(&channel1, errc);
-    int32_t voltage2 = adc_read_voltage(&channel2, errc);
-
-    return voltage1 - voltage2;
 }
 
 // You don't need to disconnect a pin to change the idac pins
@@ -406,7 +405,7 @@ void adc_set_gpio(enum adc_pin pin, bool input, enum ti_errc_t *errc)
     adc_wreg(GPIODAT_REG, gpiodat_reg, errc);
 }
 
-char *adc_get_channel_name(struct adc_channel channel)
+char *adc_get_channel_name(const struct adc_channel channel)
 {
     return channel.name;
 }
