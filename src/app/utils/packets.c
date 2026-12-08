@@ -134,7 +134,7 @@ void build_sensor_packet(const struct imu_result *imu1,
     buffer[60] = 0;
 }
 
-void build_adc_packet(const struct adc_channel *channels,
+void build_adc_packet(struct adc_channel *channels,
                       uint8_t channel_count,
                       uint8_t packet_index,
                       uint8_t *buffer,
